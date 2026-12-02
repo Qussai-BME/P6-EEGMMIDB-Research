@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this research software, please cite the associated P6 archival release and manuscript when available."
+title: "P6 — EEGMMIDB Decoder Accuracy, Confidence Gating, and Simulated Control Utility"
+type: software
+authors:
+  - family-names: Adlbi
+    given-names: Qussai
+    orcid: "https://orcid.org/0009-0000-7667-1992"
+    affiliation: "Al-Andalus University for Medical Sciences, Syria"
+license: Apache-2.0
