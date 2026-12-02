@@ -1,0 +1,536 @@
+--- /mnt/data/p6_audit/nested1/P6_MINIMAL_HANDOFF/02_WP5_EEG/run_wp5.py	2026-11-24 20:48:21.681806376 +0000
++++ /mnt/data/P6_EXPERIMENTS_v1.0/p6/c2_episode/scripts/run_wp5.py	2026-11-24 21:04:24.055477907 +0000
+@@ -1,60 +1,235 @@
+ #!/usr/bin/env python3
+-"""Registered P6-C2 WP5. Starts only after the emulator and sensitivity arms finish."""
+-import concurrent.futures,hashlib,json,math,os,subprocess,sys,time,urllib.request
++"""P6 WP5 fast-track runner.
++
++Keeps the registered D1-D5 feature/model/CV definitions while adding explicit
++paths, local-data-first acquisition, run isolation, pilot selection, and full
++source-epoch provenance. The episode interface remains sample-and-hold (10
++repeated windows); this is NOT a continuous-stream BCI evaluation.
++"""
++from __future__ import annotations
++import argparse, concurrent.futures, csv, hashlib, json, math, os, platform, subprocess, sys, time, urllib.request
+ from pathlib import Path
+-import numpy as np,pandas as pd,mne
+-from scipy.signal import welch,butter,sosfiltfilt
++import numpy as np, pandas as pd, mne, scipy, sklearn
++from scipy.signal import welch, butter, sosfiltfilt
+ from scipy.integrate import trapezoid
+-from sklearn.base import clone
+ from sklearn.model_selection import GroupKFold
+ from sklearn.pipeline import Pipeline
+ from sklearn.preprocessing import StandardScaler
+ from sklearn.linear_model import LogisticRegression
+ from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+-from sklearn.metrics import balanced_accuracy_score
+-from sklearn.covariance import OAS
++from sklearn.metrics import balanced_accuracy_score, brier_score_loss, log_loss
+ from mne.decoding import CSP
+ from pyriemann.estimation import Covariances
+ from pyriemann.tangentspace import TangentSpace
+-_C2=Path(__file__).resolve().parents[1]; _REPO=_C2.parents[1]
+-OUT=Path(os.environ.get('C2_OUT',_C2));DATA=Path(os.environ.get('EEGMMIDB_DIR',str(_C2/'data_eegmmidb')));PROJ=_REPO;REF=_C2/'scripts';sys.path.insert(0,str(REF))
+-from c2_runner import run,write
++
++
++def _parse_args():
++    p = argparse.ArgumentParser(description="Run P6 WP5 from local PhysioNet EEGMMIDB EDF files.")
++    p.add_argument("--data-dir", required=True, help="PhysioNet EEGMMIDB root; raw EDF files stay outside the run directory.")
++    p.add_argument("--output-dir", required=True, help="A new, dedicated run directory; reuse the same directory only to resume this exact run.")
++    p.add_argument("--subjects", default="all", help="all, a range such as S001-S010, or comma-separated IDs such as S001,S004,S010.")
++    p.add_argument("--download-missing", action="store_true", help="Download only missing requested R04/R08/R12 EDF files. Default: offline/local only.")
++    p.add_argument("--max-new-episodes", type=int, default=0, help="Run only this many additional R1 episodes, then stop resumably; 0 means all.")
++    p.add_argument("--decode-only", action="store_true", help="Train/evaluate decoders and write predictions, but do not launch MyoSim episodes.")
++    p.add_argument("--allow-smoke-preflight", action="store_true", help="Permit a smoke-profile preflight for a pilot of at most 10 subjects.")
++    return p.parse_args()
++
++ARGS = _parse_args()
++_C2 = Path(__file__).resolve().parents[1]
++_REPO = _C2.parents[1]
++OUT = Path(ARGS.output_dir).expanduser().resolve()
++DATA = Path(ARGS.data_dir).expanduser().resolve()
++REF = _C2 / "scripts"
++sys.path.insert(0, str(REF))
++from c2_runner import run, write
+ from c2_emulator_pilot import build
+-if not (OUT/'results/sensitivity_episodes.csv').exists():raise SystemExit('WP7 not complete; WP5 must run last.')
+-DATA.mkdir(parents=True,exist_ok=True); runs=['R04','R08','R12']
+-# Fetch only requested runs from the official no-auth S3 mirror, with PhysioNet fallback.
+-# Remote Content-Length prevents a killed prior transfer from being mistaken for a complete EDF.
+-def remote_size(url):
+- req=urllib.request.Request(url,method='HEAD')
+- with urllib.request.urlopen(req,timeout=30) as resp:return int(resp.headers['Content-Length'])
+-def getfile(s,r):
+- p=DATA/f'S{s:03d}'/f'S{s:03d}{r}.edf';p.parent.mkdir(parents=True,exist_ok=True)
+- rel=f'eegmmidb/1.0.0/S{s:03d}/S{s:03d}{r}.edf';urls=[f'https://physionet-open.s3.amazonaws.com/{rel}',f'https://physionet.org/files/{rel}'];notes=[]
+- for url in urls:
+-  try:expected=remote_size(url)
+-  except Exception as e:notes.append(f'HEAD {url}: {e}');continue
+-  if p.exists() and p.stat().st_size==expected:return p,None
+-  tmp=p.with_suffix('.edf.part');tmp.unlink(missing_ok=True)
+-  try:
+-   q=subprocess.run(['curl','-fL','--retry','3','--retry-delay','1','--retry-connrefused','--connect-timeout','30','--max-time','240','--silent','--show-error','--output',str(tmp),url],capture_output=True,text=True,timeout=300)
+-   if q.returncode==0 and tmp.exists() and tmp.stat().st_size==expected:tmp.replace(p);return p,None
+-   notes.append(f'GET {url}: curl exit {q.returncode}; bytes={tmp.stat().st_size if tmp.exists() else 0}/{expected}; {q.stderr[-300:]}')
+-  except Exception as e:notes.append(f'GET {url}: {e}')
+-  tmp.unlink(missing_ok=True)
+- return None,' | '.join(notes)
+-jobs=[(s,r) for s in range(1,110) for r in runs]; errors=[];done=0
+-with concurrent.futures.ThreadPoolExecutor(max_workers=16) as ex:
+- futs={ex.submit(getfile,s,r):(s,r) for s,r in jobs}
+- for fut in concurrent.futures.as_completed(futs):
+-  s,r=futs[fut];p,e=fut.result();done+=1
+-  if e:errors.append({'subject':f'S{s:03d}','run':r,'error':e})
+-  else:print(f'WP5 download {done}/{len(jobs)}: S{s:03d}{r} ({p.stat().st_size} bytes)',flush=True)
++
++RUNS = ["R04", "R08", "R12"]
++for _d in ["registry", "results", "replay_csv/R1", "results/run_json", "logs", "figures", "cache"]:
++    (OUT / _d).mkdir(parents=True, exist_ok=True)
++if not DATA.is_dir():
++    raise SystemExit(f"EEGMMIDB data directory does not exist: {DATA}")
++if ARGS.max_new_episodes < 0:
++    raise SystemExit("--max-new-episodes must be >= 0")
++
++def parse_subjects(spec: str) -> list[int]:
++    spec = spec.strip()
++    if spec.lower() == "all":
++        return list(range(1, 110))
++    out: set[int] = set()
++    for token in spec.split(","):
++        token = token.strip().upper()
++        if not token:
++            continue
++        m = __import__("re").fullmatch(r"S?(\d{1,3})\s*-\s*S?(\d{1,3})", token)
++        if m:
++            a, b = map(int, m.groups())
++            if a > b:
++                raise ValueError(f"Invalid descending subject range: {token}")
++            out.update(range(a, b + 1))
++        else:
++            m = __import__("re").fullmatch(r"S?(\d{1,3})", token)
++            if not m:
++                raise ValueError(f"Invalid subject selector: {token}")
++            out.add(int(m.group(1)))
++    if not out or min(out) < 1 or max(out) > 109:
++        raise ValueError("Subject IDs must be between S001 and S109")
++    return sorted(out)
++
++SUBJECT_IDS = parse_subjects(ARGS.subjects)
++if len(SUBJECT_IDS) < 5:
++    raise SystemExit("At least 5 eligible subjects are required for the registered 5-fold GroupKFold; use >=10 for the pilot.")
++if len(SUBJECT_IDS) <= 10 and not ARGS.allow_smoke_preflight:
++    # A full preflight is always accepted. The explicit flag is only needed when the
++    # recorded preflight profile is smoke, not when it is full.
++    pass
++
++FREEZE = OUT / "registry" / "P6_FASTTRACK_FREEZE.json"
++if not FREEZE.exists():
++    raise SystemExit(f"Missing successful preflight freeze: {FREEZE}. Run scripts/run_preflight.py first.")
++freeze_obj = json.loads(FREEZE.read_text(encoding="utf-8"))
++if not freeze_obj.get("overall_pass", False):
++    raise SystemExit("Preflight was not fully passed; refusing to run WP5.")
++if freeze_obj.get("profile") == "smoke" and (len(SUBJECT_IDS) > 10 or not ARGS.allow_smoke_preflight):
++    raise SystemExit("Smoke preflight only permits an explicitly authorized pilot of <=10 subjects. Use --allow-smoke-preflight or run full preflight.")
++
++def sha256_file(path: Path) -> str:
++    h = hashlib.sha256()
++    with path.open("rb") as handle:
++        for block in iter(lambda: handle.read(1024 * 1024), b""):
++            h.update(block)
++    return h.hexdigest()
++
++def atomic_json(path: Path, payload: dict) -> None:
++    path.parent.mkdir(parents=True, exist_ok=True)
++    tmp = path.with_suffix(path.suffix + ".tmp")
++    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
++    tmp.replace(path)
++
++WP5_CONFIG = _C2.parents[1] / "protocol" / "WP5_FROZEN_CONFIG.json"
++code_paths = [Path(__file__).resolve(), WP5_CONFIG, REF / "run_preflight.py", REF / "c2_runner.py", REF / "c2_emulator_pilot.py", REF / "c2_analytic_hold.py", REF / "run_optional_c2_arms.py", REF / "analyze_c2.py", _C2 / "PROTOCOL_C2.md", _C2 / "c2_design.yaml", _C2 / "config" / "p6_c2_mysim.yaml"]
++run_manifest_path = OUT / "registry" / "run_manifest.json"
++current_code_hashes = {p.name: sha256_file(p) for p in code_paths if p.is_file()}
++current_config_hash = sha256_file(_C2 / "config" / "p6_c2_mysim.yaml")
++wp5_config_hash = sha256_file(WP5_CONFIG)
++(OUT / "registry" / "WP5_FROZEN_CONFIG.json").write_bytes(WP5_CONFIG.read_bytes())
++if run_manifest_path.exists():
++    run_manifest = json.loads(run_manifest_path.read_text(encoding="utf-8"))
++    if run_manifest.get("subjects_requested") != [f"S{x:03d}" for x in SUBJECT_IDS]:
++        raise SystemExit("This RUN_ID was initialized with a different subject list. Start a new output directory; do not mix pilot and full runs.")
++    if run_manifest.get("code_sha256") != current_code_hashes or run_manifest.get("config_sha256") != current_config_hash or run_manifest.get("wp5_config_sha256") != wp5_config_hash:
++        raise SystemExit("Code/config/protocol hashes differ from the initialized RUN_ID. Do not resume with modified code; create a new RUN_ID.")
++    if run_manifest.get("freeze_manifest_sha256") != sha256_file(FREEZE):
++        raise SystemExit("Preflight freeze changed after run initialization. Do not resume this RUN_ID; inspect the change and start a new run.")
++else:
++    run_manifest = {
++        "schema": "P6-WP5-RUN-MANIFEST-v1",
++        "run_id": OUT.name,
++        "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
++        "status": "RUNNING",
++        "protocol": "P6-C2-EPISODE-v1.0 with documented WP5-first recovery execution amendment",
++        "execution_scope": "WP5 EEG decoder training/evaluation and R1 replay",
++        "subjects_requested": [f"S{x:03d}" for x in SUBJECT_IDS],
++        "runs": RUNS,
++        "random_seed": 20261008,
++        "episode_interface": "epoch-level prediction repeated across 10 windows (sample-and-hold); not continuous streaming",
++        "preflight_profile": freeze_obj.get("profile"),
++        "freeze_manifest_sha256": sha256_file(FREEZE),
++        "code_sha256": current_code_hashes,
++        "config_sha256": current_config_hash,
++        "wp5_config_sha256": wp5_config_hash,
++        "data_root": str(DATA),
++        "environment": {"python": platform.python_version(), "numpy": np.__version__, "scipy": scipy.__version__, "pandas": pd.__version__, "mne": mne.__version__, "scikit_learn": sklearn.__version__},
++        "notes": ["Raw EEG remains at the user-supplied EEGMMIDB_DIR and is not copied into the run directory.", "A resumed run must use the same RUN_ID, data directory contents, subject list, and code/config hashes."]
++    }
++    atomic_json(run_manifest_path, run_manifest)
++
++# Data acquisition is local-first. No network request is made unless --download-missing is set.
++def _find_local_edf(sid: int, run: str) -> Path | None:
++    subject = f"S{sid:03d}"
++    filename = f"{subject}{run}.edf"
++    direct = [DATA / subject / filename, DATA / filename]
++    for candidate in direct:
++        if candidate.is_file() and candidate.stat().st_size > 0:
++            return candidate
++    matches = list(DATA.rglob(filename))
++    matches = [p for p in matches if p.is_file() and p.stat().st_size > 0]
++    if len(matches) > 1:
++        hashes = {sha256_file(p) for p in matches}
++        if len(hashes) > 1:
++            raise RuntimeError(f"Multiple non-identical copies found for {filename}; choose one dataset root rather than resolving ambiguity: {matches}")
++        return sorted(matches)[0]
++    return matches[0] if matches else None
++
++def remote_size(url: str) -> int:
++    req = urllib.request.Request(url, method="HEAD")
++    with urllib.request.urlopen(req, timeout=30) as resp:
++        return int(resp.headers["Content-Length"])
++
++def _download_edf(sid: int, run: str) -> tuple[Path | None, str | None]:
++    subject = f"S{sid:03d}"
++    target = DATA / subject / f"{subject}{run}.edf"
++    target.parent.mkdir(parents=True, exist_ok=True)
++    rel = f"eegmmidb/1.0.0/{subject}/{subject}{run}.edf"
++    urls = [f"https://physionet-open.s3.amazonaws.com/{rel}", f"https://physionet.org/files/{rel}"]
++    notes = []
++    for url in urls:
++        try:
++            expected = remote_size(url)
++        except Exception as exc:
++            notes.append(f"HEAD {url}: {exc}")
++            continue
++        tmp = target.with_suffix(".edf.part")
++        tmp.unlink(missing_ok=True)
++        try:
++            request = urllib.request.Request(url, headers={"User-Agent": "P6-rebuild/1.1"})
++            with urllib.request.urlopen(request, timeout=60) as response, tmp.open("wb") as out:
++                while True:
++                    block = response.read(1024 * 1024)
++                    if not block:
++                        break
++                    out.write(block)
++            if tmp.stat().st_size == expected:
++                tmp.replace(target)
++                return target, None
++            notes.append(f"GET {url}: bytes={tmp.stat().st_size}/{expected}")
++        except Exception as exc:
++            notes.append(f"GET {url}: {exc}")
++        tmp.unlink(missing_ok=True)
++    return None, " | ".join(notes)
++
++def getfile(sid: int, run: str) -> tuple[Path | None, str | None]:
++    local = _find_local_edf(sid, run)
++    if local is not None:
++        return local, None
++    if not ARGS.download_missing:
++        return None, f"missing local EDF {sid:03d}/{sid:03d}{run}.edf (network disabled; use --download-missing to fetch)"
++    return _download_edf(sid, run)
++
++# The source handoff contains the original WP5 implementation, but it required WP7
++# to exist and assumed a different folder layout. This recovery runner deliberately
++# runs WP5 first in an isolated output directory; WP2/WP7 remain optional later arms.
++jobs = [(sid, run_name) for sid in SUBJECT_IDS for run_name in RUNS]
++edf_paths: dict[tuple[int, str], Path] = {}
++errors, done = [], 0
++with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
++    futures = {ex.submit(getfile, sid, run_name): (sid, run_name) for sid, run_name in jobs}
++    for future in concurrent.futures.as_completed(futures):
++        sid, run_name = futures[future]
++        path, err = future.result()
++        done += 1
++        if err:
++            errors.append({"subject": f"S{sid:03d}", "run": run_name, "error": err})
++        else:
++            edf_paths[(sid, run_name)] = path.resolve()
++            print(f"WP5 local EDF {done}/{len(jobs)}: {path.name} ({path.stat().st_size} bytes)", flush=True)
+ if errors:
+- (OUT/'results/WP5_DOWNLOAD_ERRORS.json').write_text(json.dumps(errors,indent=2))
+- (OUT/'results/WP5_STATUS.json').write_text(json.dumps({'status':'BLOCKED_DOWNLOAD','errors':len(errors),'examples':errors[:12]},indent=2))
+- raise SystemExit(f'WP5 blocked: {len(errors)} EDF downloads failed; other arms remain complete.')
++    (OUT / "results" / "WP5_DOWNLOAD_ERRORS.json").write_text(json.dumps(errors, indent=2), encoding="utf-8")
++    (OUT / "results" / "WP5_STATUS.json").write_text(json.dumps({"status": "BLOCKED_MISSING_OR_DOWNLOAD", "errors": len(errors), "examples": errors[:20]}, indent=2), encoding="utf-8")
++    raise SystemExit(f"WP5 blocked: {len(errors)} requested EDF files are missing or could not be downloaded. No decoder training was started.")
+ 
+ manifest_file=OUT/'registry/EEGMMIDB_MANIFEST.csv';exclusion_file=OUT/'registry/SUBJECT_EXCLUSIONS.csv';store_meta_file=OUT/'registry/EEGMMIDB_STORE_METADATA.json'
++manifest_file.parent.mkdir(parents=True,exist_ok=True)
+ prev_manifest_sha=hashlib.sha256(manifest_file.read_bytes()).hexdigest() if manifest_file.exists() else None
+ need_eeg_arrays=True;cached_store=None
+ try:
+@@ -65,6 +240,7 @@
+  md=pd.read_csv(manifest_file)
+  def verify_file(row):
+   p=Path(str(row['path']))
++  if not p.is_absolute():p=DATA/p
+   if not p.is_file() or p.stat().st_size!=int(row['bytes']):return False
+   h=hashlib.sha256()
+   with p.open('rb') as f:
+@@ -80,9 +256,10 @@
+  else:print('WP5 cached manifest SHA mismatch; performing full waveform validation.',flush=True)
+ def extract(path,load_eeg=True):
+  raw=mne.io.read_raw_edf(path,preload=load_eeg,verbose='ERROR');picks=mne.pick_types(raw.info,eeg=True,exclude=[]);desc=list(raw.annotations.description);onsets=list(raw.annotations.onset)
+- selected=[(float(t),d.strip()) for t,d in zip(onsets,desc) if d.strip() in ('T1','T2')];fs=float(raw.info['sfreq'])
+- if fs!=160.0 or len(picks)!=64 or len(selected)!=15 or set(d for _,d in selected)-{'T1','T2'}:
+-  raise ValueError(f'integrity: fs={fs}, channels={len(picks)}, imagery_events={len(selected)}, labels={set(d for _,d in selected)}')
++ selected=sorted([(float(t),d.strip()) for t,d in zip(onsets,desc) if d.strip() in ('T1','T2')], key=lambda z:z[0]);fs=float(raw.info['sfreq'])
++ labels={d for _,d in selected}
++ if fs!=160.0 or len(picks)!=64 or len(selected)!=15 or labels!={'T1','T2'}:
++  raise ValueError(f'integrity: fs={fs}, channels={len(picks)}, imagery_events={len(selected)}, labels={labels}; expected both T1 and T2')
+  eeg=raw.get_data(picks=picks).astype(np.float32) if load_eeg else None;nsamples=eeg.shape[1] if load_eeg else raw.n_times
+  ep=[];lab=[];source=[];on=[]
+  for t,d in selected:
+@@ -97,12 +274,13 @@
+  for subject,rr in cached_store['subjects'].items():store[subject]={r:(None,np.asarray(rr[r]['labels'],dtype=int),np.asarray(rr[r]['onsets'],dtype=float),rr[r]['source']) for r in runs}
+  excluded=cached_store['excluded'];manifest=md.to_dict('records');print(f'WP5 event metadata cache loaded: {len(store)} subjects',flush=True)
+ else:
+- for sid in range(1,110):
++ for sid in SUBJECT_IDS:
+   subject=f'S{sid:03d}'
+   try:
+-   rr={r:extract(DATA/subject/f'{subject}{r}.edf',load_eeg=need_eeg_arrays) for r in runs};store[subject]=rr
++   rr={r:extract(edf_paths[(sid, r)],load_eeg=need_eeg_arrays) for r in runs};store[subject]=rr
+    for r in runs:
+-    p=DATA/subject/f'{subject}{r}.edf';manifest.append({'subject':subject,'run':r,'path':str(p.relative_to(DATA)),'sha256':hashlib.sha256(p.read_bytes()).hexdigest(),'bytes':p.stat().st_size,'fs_hz':160,'channels':64,'imagery_events':15})
++    p=edf_paths[(sid, r)]
++    manifest.append({'subject':subject,'run':r,'path':str(p.relative_to(DATA)),'sha256':sha256_file(p),'bytes':p.stat().st_size,'fs_hz':160,'channels':64,'imagery_events':15})
+   except Exception as e:excluded.append({'subject':subject,'reason':str(e)})
+   print(f'WP5 integrity {sid}/109: valid={len(store)} excluded={len(excluded)}',flush=True)
+  exclusion_file.write_text('subject,reason\n'+''.join(f'"{x["subject"]}","{x["reason"].replace(chr(34),chr(39))}"\n' for x in excluded))
+@@ -113,6 +291,9 @@
+ if not store:
+  (OUT/'results/WP5_STATUS.json').write_text(json.dumps({'status':'BLOCKED_INTEGRITY','valid_subjects':0,'excluded_subjects':len(excluded),'reason':'no subjects passed the registered integrity check'},indent=2))
+  raise SystemExit('WP5 blocked: no subjects passed the registered integrity check.')
++if len(store) < 5:
++ (OUT/'results/WP5_STATUS.json').write_text(json.dumps({'status':'BLOCKED_INSUFFICIENT_VALID_SUBJECTS','valid_subjects':len(store),'minimum_required':5,'excluded_subjects':excluded},indent=2))
++ raise SystemExit(f'WP5 blocked: only {len(store)} valid participants remain; GroupKFold(5) requires at least five.')
+ # Combine valid subjects. Test epochs are ordered by subject, run, and cue time.
+ X=[] if need_eeg_arrays else None;y=[];groups=[];runs_idx=[];source=[];onsets=[];subject_epochs={}
+ for subject,rr in store.items():
+@@ -123,6 +304,27 @@
+   y.extend(lab);groups.extend([subject]*len(lab));runs_idx.extend([r]*len(lab));source.extend(src);onsets.extend(on)
+ if need_eeg_arrays:X=np.asarray(X,dtype=np.float32)
+ y=np.asarray(y);groups=np.asarray(groups);runs_idx=np.asarray(runs_idx);source=np.asarray(source);onsets=np.asarray(onsets)
++# Stable provenance table for every extracted epoch. UIDs are stable within this protocol version.
++file_sha_lookup={(str(r['subject']),str(r['run'])):str(r['sha256']) for r in manifest}
++epoch_lookup={};epoch_manifest_rows=[];_global_i=0
++for _subject, _rr in store.items():
++ for _run in RUNS:
++  _ep,_lab,_on,_src=_rr[_run]
++  for _j in range(len(_lab)):
++   _uid=f"{_subject}_{_run}_E{_j+1:02d}"
++   _meta={"global_index":_global_i,"epoch_uid":_uid,"subject":_subject,"run":_run,"run_epoch_index":_j+1,"label_id":int(_lab[_j]),"label":"T1" if int(_lab[_j])==1 else "T2","control_label":"OPEN" if int(_lab[_j])==1 else "CLOSE","annotation":_src[_j],"cue_onset_s":float(_on[_j]),"epoch_start_s":float(_on[_j])+1.0,"epoch_end_s":float(_on[_j])+3.5,"sampling_rate_hz":160,"source_edf_sha256":file_sha_lookup.get((_subject,_run)),"epoch_uid_scope":"subject+run+chronological_epoch_index"}
++   epoch_lookup[(_subject,_run,_j)]=_meta
++   epoch_manifest_rows.append(_meta);_global_i+=1
++pd.DataFrame(epoch_manifest_rows).to_csv(OUT/'registry'/'epoch_manifest.csv',index=False)
++new_dataset_manifest_sha256 = hashlib.sha256(manifest_file.read_bytes()).hexdigest()
++previous_dataset_manifest_sha256 = run_manifest.get("dataset_manifest_sha256")
++if previous_dataset_manifest_sha256 and previous_dataset_manifest_sha256 != new_dataset_manifest_sha256:
++    raise SystemExit("Dataset manifest changed within this RUN_ID. Do not mix outcomes from different EDF bytes; create a new output directory.")
++run_manifest["dataset_manifest_sha256"] = new_dataset_manifest_sha256
++run_manifest["epochs_extracted"] = len(epoch_manifest_rows)
++run_manifest["subjects_validated"] = len(store)
++run_manifest["subjects_excluded"] = excluded
++atomic_json(run_manifest_path,run_manifest)
+ # Feature functions mirror C1 Welch relative log power for D1/D2; channels 8-64 (zero-index 7:64).
+ def band_features(epochs,mode):
+  bands=[(8,30)] if mode=='D1' else [(8,12),(13,30)];out=np.empty((len(epochs),57*len(bands)),np.float32)
+@@ -145,11 +347,11 @@
+  return Pipeline([('cov',Covariances(estimator='oas')),('tan',TangentSpace(metric='riemann')),('scale',StandardScaler()),('clf',LogisticRegression(C=1.,max_iter=2000,random_state=20261008))])
+ manifest_sha=hashlib.sha256((OUT/'registry/EEGMMIDB_MANIFEST.csv').read_bytes()).hexdigest()
+ def save_npz_atomic(path,**arrays):
+- tmp=path.with_name(path.name+'.tmp')
++ path.parent.mkdir(parents=True,exist_ok=True);tmp=path.with_name(path.name+'.tmp')
+  with tmp.open('wb') as f:np.savez_compressed(f,**arrays)
+  tmp.replace(path)
+ def save_json_atomic(path,obj):
+- tmp=path.with_name(path.name+'.tmp');tmp.write_text(json.dumps(obj,sort_keys=True));tmp.replace(path)
++ path.parent.mkdir(parents=True,exist_ok=True);tmp=path.with_name(path.name+'.tmp');tmp.write_text(json.dumps(obj,sort_keys=True));tmp.replace(path)
+ feat_cache=OUT/'results/WP5_FEATURES.npz';feat_meta=OUT/'results/WP5_FEATURES.json'
+ if feat_cache.exists() and feat_meta.exists() and json.loads(feat_meta.read_text()).get('manifest_sha256')==manifest_sha:
+  with np.load(feat_cache) as z:feat={'D1':z['D1'],'D2':z['D2']}
+@@ -209,6 +411,18 @@
+  save_json_atomic(d5_meta,{'manifest_sha256':manifest_sha,'done_subjects':sorted(d5done)})
+  if subject_i%5==0 or subject_i==len(store):print(f'WP5 D5 subject models {subject_i}/{len(store)} complete',flush=True)
+ probs['D5_raw']=d5_raw;preds['D5_raw']=d5_pred;probs['D5_plt']=d5_plt;preds['D5_plt']=d5_predplt
++# Persist exact outer-fold assignment and all held-out decoder probabilities in a portable long table.
++fold_rows=[{'subject':s,'outer_fold':int(fold_assignment[s]),'splitter':'GroupKFold(5)','master_seed':20261008} for s in sorted(fold_assignment)]
++pd.DataFrame(fold_rows).to_csv(OUT/'registry'/'fold_assignments.csv',index=False)
++prediction_rows=[]
++for _key,_prob in probs.items():
++ _valid=np.isfinite(_prob).all(axis=1)
++ _decoder=_key.replace('_plt','');_variant='plt' if _key.endswith('_plt') else 'raw'
++ for _i in np.flatnonzero(_valid):
++  _meta=epoch_manifest_rows[int(_i)]
++  _prediction=int(preds[_key][_i]);_confidence=float(np.max(_prob[_i]))
++  prediction_rows.append({'epoch_uid':_meta['epoch_uid'],'subject':_meta['subject'],'run':_meta['run'],'label_id_true':int(y[_i]),'label_true':'T1' if int(y[_i])==1 else 'T2','decoder':_decoder,'variant':_variant,'prediction_id':_prediction,'prediction':'T1' if _prediction==1 else 'T2','p_T1':float(_prob[_i][0]),'p_T2':float(_prob[_i][1]),'confidence':_confidence,'correct':bool(_prediction==int(y[_i])),'evaluation_scope':'within_subject_R12' if _decoder=='D5' else 'subject_grouped_5fold'})
++pd.DataFrame(prediction_rows).to_csv(OUT/'results'/'epoch_predictions.csv',index=False)
+ # Quality metrics and V1 gate; confidence is max class probability.
+ def ece(ptrue,conf,bins=10):
+  pred=conf # use caller's predicted-label correctness with confidence; function below computes bins
+@@ -229,45 +443,55 @@
+   if mask.any():
+    eceval+=mask.mean()*abs(correct[mask].mean()-conf[mask].mean())
+    reliability.append({'bin_mid':float((lo+hi)/2),'n':int(mask.sum()),'mean_confidence':float(conf[mask].mean()),'accuracy':float(correct[mask].mean())})
+- row={'n':n,'correct':k,'pooled_accuracy':acc,'balanced_accuracy':float(balanced_accuracy_score(yv,pr)),'balanced_accuracy_exact95':ci_ba,'balanced_accuracy_ci_method':'average of two exact Clopper-Pearson class limits, Bonferroni simultaneous 95%','class_sensitivity_specificity_exact95':class_ci,'ece':float(eceval),'share_conf_ge_0.75':float((conf>=.75).mean()),'reliability_bins':reliability};quality[key]=row
++ ybin=(yv==2).astype(int);ptrue=np.where(ybin==1,pv[:,1],pv[:,0]);risk_coverage=[]
++ for _thr in [.50,.60,.70,.75,.80,.90]:
++  _mask=conf>=_thr
++  risk_coverage.append({'confidence_threshold':_thr,'selected_n':int(_mask.sum()),'coverage':float(_mask.mean()),'selective_accuracy':float(correct[_mask].mean()) if _mask.any() else None,'selective_risk':float(1-correct[_mask].mean()) if _mask.any() else None})
++ row={'n':n,'correct':k,'pooled_accuracy':acc,'balanced_accuracy':float(balanced_accuracy_score(yv,pr)),'balanced_accuracy_exact95':ci_ba,'balanced_accuracy_ci_method':'average of two exact Clopper-Pearson class limits, Bonferroni simultaneous 95%','class_sensitivity_specificity_exact95':class_ci,'ece':float(eceval),'brier_score':float(np.mean((pv[:,1]-ybin)**2)),'negative_log_likelihood':float(-np.mean(np.log(np.clip(ptrue,1e-12,1.0)))),'share_conf_ge_0.75':float((conf>=.75).mean()),'risk_coverage':risk_coverage,'reliability_bins':reliability};quality[key]=row
+  if not key.startswith('D5') and not key.endswith('_plt'):zero.append(key)
+-# Subject-cluster bootstrap best minus worst zero-calibration BA difference, 10,000 resamples.
++# Subject-cluster bootstrap of the registered best-vs-worst epoch-level accuracy contrast.
++# Decoder identities are selected by pooled balanced accuracy; the contrast itself is raw accuracy.
+ best=max(zero,key=lambda k:quality[k]['balanced_accuracy']);worst=min(zero,key=lambda k:quality[k]['balanced_accuracy']);subjects=sorted(set(groups));rng=np.random.default_rng(20261008);diff=[]
+-# Cache deterministic subject scores; each bootstrap still draws the same ordered subjects and averages eligible subject scores equally.
+-subject_scores={};subject_pos={s:i for i,s in enumerate(subjects)}
+-for key in [best,worst]:
+- p=preds[key];scores=[]
+- for s in subjects:
+-  ix=np.where(groups==s)[0];ix=ix[np.isfinite(probs[key][ix]).all(axis=1)]
+-  scores.append(balanced_accuracy_score(y[ix],p[ix]) if len(ix) else np.nan)
+- subject_scores[key]=np.asarray(scores,dtype=float)
++subject_acc_diff={};subject_pos={s:i for i,s in enumerate(subjects)}
++for subject in subjects:
++ ix=np.where(groups==subject)[0]
++ valid=np.isfinite(probs[best][ix]).all(axis=1)&np.isfinite(probs[worst][ix]).all(axis=1)
++ ix=ix[valid]
++ if len(ix)==0:subject_acc_diff[subject]=np.nan
++ else:subject_acc_diff[subject]=float(np.mean(preds[best][ix]==y[ix])-np.mean(preds[worst][ix]==y[ix]))
+ for boot_i in range(10000):
+  if boot_i and boot_i%2000==0:print(f'WP5 V1 cluster bootstrap {boot_i}/10000',flush=True)
+- pick=rng.choice(subjects,len(subjects),replace=True);vals=[]
+- for key in [best,worst]:
+-  sub_scores=[subject_scores[key][subject_pos[s]] for s in pick if np.isfinite(subject_scores[key][subject_pos[s]])]
+-  vals.append(float(np.mean(sub_scores)) if sub_scores else np.nan)
+- diff.append(vals[0]-vals[1])
++ pick=rng.choice(subjects,len(subjects),replace=True);vals=[subject_acc_diff[s] for s in pick if np.isfinite(subject_acc_diff[s])]
++ diff.append(float(np.mean(vals)) if vals else np.nan)
+ bootci=np.nanpercentile(diff,[2.5,97.5]).tolist();v1_p1=quality[best]['balanced_accuracy']>=.58 and quality[best]['balanced_accuracy_exact95'][0]>.55;v1_p2=bootci[0]>0 or bootci[1]<0
+-quality_payload={'variants':quality,'best_zero_calibration':best,'worst_zero_calibration':worst,'best_vs_worst_subject_cluster_bootstrap_95':bootci,'V1':{'P1':bool(v1_p1),'P2':bool(v1_p2),'passed':bool(v1_p1 and v1_p2),'status':'CONFIRMATORY' if v1_p1 and v1_p2 else 'DESCRIPTIVE_ONLY','bootstrap_resamples':10000,'seed':20261008},'valid_subjects':len(store),'excluded_subjects':excluded,'fold_assignment':fold_assignment}
++quality_payload={'variants':quality,'best_zero_calibration':best,'worst_zero_calibration':worst,'best_vs_worst_subject_cluster_bootstrap_95':bootci,'best_vs_worst_bootstrap_estimand':'subject-cluster bootstrap of subject-level raw epoch accuracy difference; decoder ranking selected by pooled balanced accuracy','V1':{'P1':bool(v1_p1),'P2':bool(v1_p2),'passed':bool(v1_p1 and v1_p2),'status':'CONFIRMATORY' if v1_p1 and v1_p2 else 'DESCRIPTIVE_ONLY','bootstrap_resamples':10000,'seed':20261008},'valid_subjects':len(store),'excluded_subjects':excluded,'fold_assignment':fold_assignment}
+ (OUT/'results/decoder_quality_R1.json').write_text(json.dumps(quality_payload,indent=2))
+-# R1 trial episodes: pair kth T1 with kth T2 chronologically within each subject across runs.
+-# Map stored original combined indices via stable order key.
++# R1 trial episodes: pair the kth T1 with kth T2 in the registered run/onset order.
++# The explicit mapping is saved before replay so each result can be traced to two EDF epochs.
+ index_by={};idx=0
+ for subject in store:
+  for r in runs:
+   ep,lab,on,src=store[subject][r]
+   for j in range(len(lab)):index_by[(subject,r,j)]=idx;idx+=1
+ variants={**{f'{m}_{v}':(m if v=='raw' else m+'_plt') for m in ['D1','D2','D3','D4'] for v in ['raw','plt']},'D5_raw':'D5_raw','D5_plt':'D5_plt'}
+-target=OUT/'results/real_episodes.csv';existing_ids=set()
+-if target.exists():
++target=OUT/'results/real_episodes.csv';mapping_path=OUT/'results/episode_mapping.csv';existing_ids=set();mapping_ids=set()
++if target.exists() and target.stat().st_size:
+  prior=pd.read_csv(target);prior_n=len(prior)
+  for _,pr in prior[prior.arm=='R1'].iterrows():
+-  eid=str(pr.episode_id)
+-  if (OUT/f'results/run_json/{eid}.json').exists() and (OUT/f'replay_csv/R1/{eid}.csv').exists():existing_ids.add(eid)
++  eid=str(pr.episode_id); jf=OUT/f'results/run_json/{eid}.json'; rp=OUT/f'replay_csv/R1/{eid}.csv'
++  intact=jf.is_file() and rp.is_file() and str(getattr(pr,'csv_sha256',''))==sha256_file(rp)
++  if intact:existing_ids.add(eid)
+   else:prior=prior[prior.episode_id!=eid]
+  if len(prior)!=prior_n:prior.to_csv(target,index=False)
+-max_new=int(os.environ.get('WP5_MAX_EPISODES','0'));new_done=0
++if mapping_path.exists() and mapping_path.stat().st_size:
++ mapping_ids=set(pd.read_csv(mapping_path).episode_id.astype(str))
++max_new=ARGS.max_new_episodes;new_done=0
++if ARGS.decode_only:
++ atomic_json(OUT/'results'/'WP5_STATUS.json',{'status':'DECODED_PREDICTIONS_READY','valid_subjects':len(store),'excluded_subjects':len(excluded),'epochs':len(epoch_manifest_rows),'prediction_rows':len(prediction_rows),'V1':quality_payload['V1'],'next_step':'rerun the same command without --decode-only to execute/resume R1 episodes'})
++ run_manifest['status']='DECODED_PREDICTIONS_READY';run_manifest['decoder_quality_file_sha256']=sha256_file(OUT/'results'/'decoder_quality_R1.json');atomic_json(run_manifest_path,run_manifest)
++ print('WP5 decoder stage complete; MyoSim R1 replay was intentionally not run.',flush=True)
++ raise SystemExit(0)
++
+ for vname,key in variants.items():
+  for subject in store:
+   ordered=[];trial_runs=['R12'] if vname.startswith('D5_') else runs
+@@ -277,33 +501,54 @@
+   ordered=sorted(ordered,key=lambda z:(z[0],z[1]));t1=[x for x in ordered if x[4]==1];t2=[x for x in ordered if x[4]==2]
+   n=min(len(t1),len(t2))
+   for k in range(n):
++   pair_id=f'R1_PAIR_{subject}_{k+1:02d}'
+    eid=f'R1_{vname}_{subject}_{k+1:02d}'
+    if eid in existing_ids:continue
+    dec=t1[k];gr=t2[k];di=index_by[(subject,dec[2],dec[3])];gi=index_by[(subject,gr[2],gr[3])];pdv=probs[key]
+    def pred_conf(ii):
+-    pp=pdv[ii];cls=preds[key][ii];label='OPEN' if cls==1 else 'CLOSE';return label,float(pp.max())
+-   dl,dc=pred_conf(di);gl,gc=pred_conf(gi);events=build([(dl,dc)]*10,[(gl,gc)]*10);r,lg=run(events);reruns=0;invalid=bool(r.get('invalid_state_detected',False))
+-   if invalid:reruns=1;first_log=lg;r,lg=run(events);lg=first_log+lg;invalid=bool(r.get('invalid_state_detected',False))
++    pp=pdv[ii]
++    if not np.isfinite(pp).all():raise RuntimeError(f'Non-finite prediction: {vname}, {subject}, global_epoch={ii}; D5 must use held-out R12 only.')
++    cls=int(preds[key][ii]);label='OPEN' if cls==1 else 'CLOSE';return label,float(pp.max())
++   dl,dc=pred_conf(di);gl,gc=pred_conf(gi)
++   dec_meta=epoch_lookup[(subject,dec[2],dec[3])];gr_meta=epoch_lookup[(subject,gr[2],gr[3])]
++   mapping_row={'episode_id':eid,'pair_id':pair_id,'arm':'R1','decoder':vname.split('_')[0],'variant':'plt' if vname.endswith('_plt') else 'raw','subject':subject,'pair_index':k+1,'pairing_algorithm':'P6-kth-T1-with-kth-T2-ordered-by-run-then-cue-onset-v1','replay_mode':'sample_and_hold_10_repeated_windows','decoy_epoch_uid':dec_meta['epoch_uid'],'decoy_run':dec_meta['run'],'decoy_run_epoch_index':dec_meta['run_epoch_index'],'decoy_true_label':dec_meta['label'],'decoy_cue_onset_s':dec_meta['cue_onset_s'],'decoy_prediction':dl,'decoy_confidence':dc,'grasp_epoch_uid':gr_meta['epoch_uid'],'grasp_run':gr_meta['run'],'grasp_run_epoch_index':gr_meta['run_epoch_index'],'grasp_true_label':gr_meta['label'],'grasp_cue_onset_s':gr_meta['cue_onset_s'],'grasp_prediction':gl,'grasp_confidence':gc,'source_edf_sha256_decoy':dec_meta['source_edf_sha256'],'source_edf_sha256_grasp':gr_meta['source_edf_sha256'],'fold':fold_assignment.get(subject),'master_seed':20261008}
++   if eid not in mapping_ids:
++    pd.DataFrame([mapping_row]).to_csv(mapping_path,mode='a',header=(not mapping_path.exists() or mapping_path.stat().st_size==0),index=False);mapping_ids.add(eid)
++   events=build([(dl,dc)]*10,[(gl,gc)]*10)
++   try:
++    r,lg=run(events);reruns=0;invalid=bool(r.get('invalid_state_detected',False))
++    if invalid:
++     reruns=1;first_log=lg;r,lg=run(events);lg=first_log+lg;invalid=bool(r.get('invalid_state_detected',False))
++   except Exception as exc:
++    failure={'episode_id':eid,'pair_id':pair_id,'decoder':vname.split('_')[0],'variant':mapping_row['variant'],'subject':subject,'error_type':type(exc).__name__,'error':str(exc),'mapping':mapping_row}
++    atomic_json(OUT/'results'/'FAILED_EPISODE_'+eid+'.json',failure)
++    raise RuntimeError(f'MyoSim failed for {eid}; failure and source mapping were saved. Stop and inspect before continuing.') from exc
+    tm=r['task_metrics'];onset=[x['timestamp_s'] for x in r['task_transitions'] if x['reason']=='decoded_grasp_command'];onset=onset[0] if onset else None;false=any(2<=t<4 and st=='EXECUTING' and cmd=='CLOSE' for t,l,st,cmd,ts in lg);complete=tm['final_state']=='COMPLETE';cue=bool(complete and onset is not None and 4<=onset<=5.5 and not false and not invalid)
+-   row={'episode_id':eid,'arm':'R1','decoder':vname.split('_')[0],'variant':'plt' if vname.endswith('_plt') else 'raw','subject':subject,'pair_index':k+1,'decoy_label':dl,'decoy_confidence':dc,'grasp_label':gl,'grasp_confidence':gc,'task_completion':complete,'false_grasp':false,'miss':onset is None,'cue_correct_success':cue,'grasp_onset':onset,'completion_time_s':tm.get('completion_time_s'),'final_error_m':tm.get('final_error_m'),'released_command_count':r.get('control_metrics',{}).get('released_command_count'),'invalid_state_detected':invalid,'invalid_state_reruns':reruns}
++   row={'episode_id':eid,'pair_id':pair_id,'arm':'R1','decoder':vname.split('_')[0],'variant':mapping_row['variant'],'subject':subject,'pair_index':k+1,'decoy_epoch_uid':dec_meta['epoch_uid'],'grasp_epoch_uid':gr_meta['epoch_uid'],'decoy_run':dec_meta['run'],'grasp_run':gr_meta['run'],'decoy_label':dl,'decoy_confidence':dc,'grasp_label':gl,'grasp_confidence':gc,'task_completion':complete,'false_grasp':false,'miss':onset is None,'cue_correct_success':cue,'grasp_onset':onset,'completion_time_s':tm.get('completion_time_s'),'final_error_m':tm.get('final_error_m'),'released_command_count':r.get('control_metrics',{}).get('released_command_count'),'invalid_state_detected':invalid,'invalid_state_reruns':reruns}
+    if invalid:
+     ep=OUT/'results/EXCLUSIONS.csv';exists=ep.exists()
+-    with ep.open('a') as ef:
++    with ep.open('a',newline='') as ef:
+      if not exists:ef.write('arm,episode_id,reason,attempts\n')
+      ef.write(f'R1,{eid},invalid_state_detected_after_rerun,{reruns+1}\n')
+    rp=OUT/f'replay_csv/R1/{eid}.csv';rp.parent.mkdir(parents=True,exist_ok=True);write(events,rp);row['csv_sha256']=hashlib.sha256(rp.read_bytes()).hexdigest()
+-   jf=OUT/f'results/run_json/{eid}.json';jf.write_text(json.dumps(row,sort_keys=True,separators=(',',':')))
++   jf=OUT/f'results/run_json/{eid}.json';jf.write_text(json.dumps(row,sort_keys=True,separators=(',',':')),encoding='utf-8')
+    lp=OUT/f'logs/R1_events.csv.gz'
+    with open(lp,'ab') as raw:
+-    import gzip,csv,io
++    import gzip,io
+     with gzip.GzipFile(fileobj=raw,mode='wb',mtime=0) as gz:
+      t=io.TextIOWrapper(gz,encoding='utf-8',newline='');w=csv.writer(t);w.writerow(['episode_id','timestamp_s','label','controller_state','released_command','task_state']);[w.writerow([eid,*x]) for x in lg];t.flush();t.detach()
+-   # Commit the results CSV row last so it is a reliable resume checkpoint.
+-   dfrow=pd.DataFrame([row]);
+-   if target.exists():dfrow.reindex(columns=pd.read_csv(target,nrows=0).columns).to_csv(target,mode='a',header=False,index=False)
++   # Commit CSV result last; this row is the resumable checkpoint.
++   dfrow=pd.DataFrame([row])
++   if target.exists() and target.stat().st_size:dfrow.reindex(columns=pd.read_csv(target,nrows=0).columns).to_csv(target,mode='a',header=False,index=False)
+    else:dfrow.to_csv(target,index=False)
+    existing_ids.add(eid);new_done+=1
+-   if max_new and new_done>=max_new:print(f'WP5 chunk complete: {new_done} new episodes; rerun to resume.',flush=True);raise SystemExit(0)
++   if max_new and new_done>=max_new:
++    atomic_json(OUT/'results'/'WP5_STATUS.json',{'status':'R1_PARTIAL_RESUMABLE','new_episodes_this_invocation':new_done,'committed_R1_episodes':len(existing_ids),'valid_subjects':len(store),'V1':quality_payload['V1'],'resume_instruction':'Rerun the same command with the same --output-dir; completed episodes are detected and skipped.'})
++    run_manifest['status']='R1_PARTIAL_RESUMABLE';run_manifest['r1_episodes_committed']=len(existing_ids);atomic_json(run_manifest_path,run_manifest)
++    print(f'WP5 chunk complete: {new_done} new episodes; rerun the same command to resume.',flush=True)
++    raise SystemExit(0)
+   print(f'WP5 episodes {vname} {subject} n={n} total_new={new_done}',flush=True)
+ print('WP5 COMPLETE; V1='+quality_payload['V1']['status'],flush=True)
+-(OUT/'results/WP5_STATUS.json').write_text(json.dumps({'status':'COMPLETED','valid_subjects':len(store),'excluded_subjects':len(excluded),'R1_episode_count':len(existing_ids),'R1_episode_count_source':'unique committed R1 episode_id values in results/real_episodes.csv','V1':quality_payload['V1']},indent=2))
++status_payload={'status':'COMPLETED','valid_subjects':len(store),'excluded_subjects':len(excluded),'R1_episode_count':len(existing_ids),'R1_episode_count_source':'unique committed R1 episode_id values in results/real_episodes.csv','V1':quality_payload['V1'],'epoch_predictions_rows':len(prediction_rows),'episode_mapping_rows':len(mapping_ids)}
++atomic_json(OUT/'results/WP5_STATUS.json',status_payload)
++run_manifest['status']='COMPLETED';run_manifest['r1_episodes_committed']=len(existing_ids);run_manifest['completed_utc']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime());run_manifest['decoder_quality_file_sha256']=sha256_file(OUT/'results'/'decoder_quality_R1.json');run_manifest['episode_mapping_sha256']=sha256_file(mapping_path) if mapping_path.exists() else None;atomic_json(run_manifest_path,run_manifest)

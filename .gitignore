@@ -1,0 +1,43 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments and local configuration
+.venv/
+venv/
+env/
+.env
+.env.*
+!.env.example
+
+# Raw EEG and other research datasets
+data/
+datasets/
+*.edf
+*.bdf
+*.gdf
+
+# Experimental outputs and run archives
+runs/
+outputs/
+results/
+artifacts/
+*.log
+*.tmp
+
+# Local frozen copy and audit reports
+frozen_project_source/
+SOURCE_IMPORT_AUDIT.txt
+SOURCE_PATH_AUDIT.txt
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

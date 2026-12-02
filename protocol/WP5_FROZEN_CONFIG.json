@@ -1,0 +1,168 @@
+{
+  "schema": "P6-WP5-FROZEN-CONFIG-v1.0",
+  "protocol_id": "P6-C2-EPISODE-v1.0-WP5-FASTTRACK-EXEC-v1.1",
+  "dataset": {
+    "name": "PhysioNet EEGMMIDB",
+    "version": "1.0.0",
+    "runs": [
+      "R04",
+      "R08",
+      "R12"
+    ],
+    "expected_sampling_rate_hz": 160,
+    "expected_eeg_channels": 64,
+    "expected_imagery_events_per_run": 15,
+    "required_annotation_labels": [
+      "T1",
+      "T2"
+    ],
+    "annotation_to_class": {
+      "T1": 1,
+      "T2": 2
+    },
+    "annotation_to_controller_intent": {
+      "T1": "OPEN",
+      "T2": "CLOSE"
+    },
+    "epoch_window_seconds_relative_to_cue": [
+      1.0,
+      3.5
+    ],
+    "channel_indices_zero_based": [
+      7,
+      63
+    ]
+  },
+  "randomness": {
+    "master_seed": 20261008,
+    "outer_group_splitter": "GroupKFold(n_splits=5, shuffle=True, random_state=20261008)",
+    "inner_calibration_splitter": "GroupKFold(3)",
+    "bootstrap_resamples": 10000,
+    "bootstrap_seed": 20261008,
+    "outer_group_split_seed": 20261008
+  },
+  "decoders": {
+    "D1": {
+      "features": "Welch log relative band power 8-30 Hz, channels 8-64; denominator 4-40 Hz",
+      "pipeline": [
+        "StandardScaler",
+        "LogisticRegression"
+      ],
+      "logistic_C": 0.1,
+      "max_iter": 2000
+    },
+    "D2": {
+      "features": "Welch log relative band power 8-12 Hz and 13-30 Hz, channels 8-64; denominator 4-40 Hz",
+      "pipeline": [
+        "StandardScaler",
+        "LogisticRegression"
+      ],
+      "logistic_C": 1.0,
+      "max_iter": 2000
+    },
+    "D3": {
+      "preprocessing": "4th-order Butterworth band-pass 8-30 Hz, zero-phase SOS filtering",
+      "pipeline": [
+        "CSP",
+        "LinearDiscriminantAnalysis"
+      ],
+      "csp_components": 6,
+      "csp_covariance_regularization": "ledoit_wolf",
+      "csp_log": true,
+      "csp_norm_trace": false,
+      "lda_solver": "lsqr",
+      "lda_shrinkage": "auto"
+    },
+    "D4": {
+      "features": "Raw epoch covariance using Oracle Approximating Shrinkage (OAS), then Riemannian tangent space",
+      "pipeline": [
+        "Covariances(estimator=oas)",
+        "TangentSpace(metric=riemann)",
+        "StandardScaler",
+        "LogisticRegression"
+      ],
+      "logistic_C": 1.0,
+      "max_iter": 2000
+    },
+    "D5": {
+      "scope": "within-subject reference; not part of between-subject D1-D4 comparison",
+      "training_runs": [
+        "R04",
+        "R08"
+      ],
+      "test_run": "R12",
+      "pipeline": "D3 (CSP + shrinkage LDA)",
+      "calibration": "leave-one-run-out: R04->R08 and R08->R04, training-only"
+    }
+  },
+  "evaluation": {
+    "outer_cv": "subject-grouped 5-fold GroupKFold with shuffle=True and random_state=master_seed; every participant appears in one held-out fold",
+    "calibration": "Platt logistic calibration on out-of-fold logits from outer-training participants only",
+    "calibration_logistic_C": 1000000.0,
+    "calibration_max_iter": 1000,
+    "variants": [
+      "raw",
+      "plt"
+    ],
+    "primary_classification_metrics": [
+      "balanced_accuracy",
+      "accuracy",
+      "exact_classwise_clopper_pearson_interval"
+    ],
+    "calibration_metrics": [
+      "ECE",
+      "Brier_score",
+      "negative_log_likelihood",
+      "reliability_bins"
+    ],
+    "selective_prediction_confidence_thresholds": [
+      0.5,
+      0.6,
+      0.7,
+      0.75,
+      0.8,
+      0.9
+    ]
+  },
+  "v1_manipulation_check": {
+    "P1": "Best raw D1-D4 pooled balanced accuracy >= 0.58 and lower reported exact 95% interval > 0.55",
+    "P2": "Best-vs-worst raw D1-D4; subjects ranked by pooled BA, contrast is within-subject epoch accuracy difference; subject-cluster bootstrap 10000 resamples; 95% CI excludes zero",
+    "if_failed": "R1 is descriptive only; do not make confirmatory H-R1 claims"
+  },
+  "R1_replay": {
+    "pairing": "For each subject, order runs R04,R08,R12 then cue onset; pair kth T1 with kth T2",
+    "D1_D4_source_runs": [
+      "R04",
+      "R08",
+      "R12"
+    ],
+    "D5_source_run": [
+      "R12"
+    ],
+    "replay_mode": "sample_and_hold",
+    "repeated_windows_per_epoch_prediction": 10,
+    "window_duration_seconds": 0.1,
+    "continuous_online_EEG_claim": false,
+    "save_source_epoch_uids": true,
+    "save_source_edf_sha256": true
+  },
+  "controller": {
+    "myosim_version": "0.1.5",
+    "myosim_commit": "67ee74e3230b068b5db760efa15da3669e315eb3",
+    "config_sha256": "4f2ad2493d35b2bd8e8d1554fb6660be0f1f69cdd0e4abae8034484316907f36",
+    "confidence_threshold": 0.75,
+    "confirmation_windows": 3,
+    "dwell_seconds": 0.08,
+    "stale_input_seconds": 0.3,
+    "task_timeout_seconds": 8.0,
+    "target_radius_m": 0.08
+  },
+  "analysis": {
+    "H_R1_population": "D1-D4 raw only",
+    "model": "GEE binomial with exchangeable correlation, clustered by subject",
+    "pairwise_adjustment": "Holm",
+    "sensitivity": "exact paired McNemar and subject-cluster bootstrap absolute risk differences",
+    "D5": "descriptive within-subject reference",
+    "raw_vs_calibrated": "exploratory"
+  }
+}
