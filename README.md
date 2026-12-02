@@ -4,6 +4,9 @@
 
 [![DOI](https://zenodo.org/badge/github/1481121959.svg)](https://doi.org/10.5281/zenodo.24759804)
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24761201.svg)](https://doi.org/10.5281/zenodo.24761201)
+
+
 **Manuscript:** *Decoder Accuracy Alone Does Not Determine Control Utility: A Full-Cohort EEG Replay and Emulator Study of Confidence Gating in a Simulated Pick-and-Place Controller*
 
 **Author:** Qussai Adlbi
