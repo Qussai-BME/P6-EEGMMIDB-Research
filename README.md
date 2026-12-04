@@ -2,7 +2,7 @@
 
 **Research software and protocol repository**
 
-**Software (all versions):** [![DOI](https://zenodo.org/badge/github/1481121959.svg)](https://doi.org/10.5281/zenodo.24759804) · **v1.0.0:** [10.5281/zenodo.24759805](https://doi.org/10.5281/zenodo.24759805)
+**Software (all versions):** [![DOI](https://zenodo.org/badge/github/1481121959.svg)](https://doi.org/10.5281/zenodo.24759804) · **v1.0.0:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24759805.svg)](https://doi.org/10.5281/zenodo.24759805)
 
 **Derived data and provenance:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24761201.svg)](https://doi.org/10.5281/zenodo.24761201)
 
