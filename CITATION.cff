@@ -2,9 +2,9 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it as below, and cite the companion data record and the manuscript when available."
 title: "P6 — EEGMMIDB Decoder Accuracy, Confidence Gating, and Simulated Control Utility"
 type: software
-version: "v1.0.0"
-date-released: "2026-12-02"
-doi: "10.5281/zenodo.24759805"
+version: "v1.0.1"
+date-released: "2026-12-04"
+doi: "10.5281/zenodo.24759804"
 repository-code: "https://github.com/Qussai-BME/P6-EEGMMIDB-Research"
 license: Apache-2.0
 authors:
