@@ -2,9 +2,9 @@
 
 **Research software and protocol repository**
 
-[![DOI](https://zenodo.org/badge/github/1481121959.svg)](https://doi.org/10.5281/zenodo.24759804)
+**Software (all versions):** [![DOI](https://zenodo.org/badge/github/1481121959.svg)](https://doi.org/10.5281/zenodo.24759804) · **v1.0.0:** [10.5281/zenodo.24759805](https://doi.org/10.5281/zenodo.24759805)
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24761201.svg)](https://doi.org/10.5281/zenodo.24761201)
+**Derived data and provenance:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24761201.svg)](https://doi.org/10.5281/zenodo.24761201)
 
 
 **Manuscript:** *Decoder Accuracy Alone Does Not Determine Control Utility: A Full-Cohort EEG Replay and Emulator Study of Confidence Gating in a Simulated Pick-and-Place Controller*
@@ -96,9 +96,7 @@ The recorded data-integrity procedure checked the 327 requested EDF files agains
 │   ├── seal_run.py
 │   └── validate_wp5_outputs.py
 ├── requirements-dev.txt
-├── requirements-wp5-sim.txt
-├── SOURCE_IMPORT_AUDIT.txt
-└── SOURCE_PATH_AUDIT.txt
+└── requirements-wp5-sim.txt
 ```
 
 ### Main code areas
@@ -158,7 +156,7 @@ X0 contains **100 preflight episodes**. It is a regression-control component, no
 
 The reported results illustrate why task completion alone is not a sufficient measure of control utility:
 
-- D4 had the highest reported task-completion rate among the compared decoder configurations.
+- Among the cross-subject decoders D1–D4, D4 raw had the highest task-completion rate (66.48%; the within-subject D5 raw reference reached 66.53% and is not part of the D1–D4 comparison).
 - D4's reported false-grasp rate was **43.94%**.
 - D4's reported cue-correct success rate was **22.54%**.
 
@@ -180,11 +178,11 @@ R0 was not executed because the required historical C1 traces were unavailable i
 
 The repository preserves both the original C2 protocol and the documented fast-track execution amendment.
 
-The amendment changes execution orchestration, not the registered decoder definitions or the C2 controller configuration. It specifies that WP5 runs first, followed by Arm E and exploratory Arm S.
+The amendment changes execution orchestration, not the protocol-specified decoder definitions or the C2 controller configuration. It specifies that WP5 runs first, followed by Arm E and exploratory Arm S.
 
 Important deviations and limitations:
 
-1. **WP0 was not executed in the final fast-track sequence.** The historical C1 fixture inputs required for the planned bit-identity check were unavailable in the handoff. The recorded environment file contains historical re-execution records; these should not be interpreted as proof that WP0 was executed as part of the final sequence.
+1. **WP0 was not executed in the final fast-track sequence.** The historical C1 fixture inputs required for the planned bit-identity check were unavailable in the handoff. `protocol/ENVIRONMENT_WP5_RECORDED.json` contains a `c1_reexecution` block from an early environment snapshot (no timestamp, different package versions, inputs not archived). It is not a WP0 execution within the final sequence and is not used for any claim.
 2. **R0 was not executed.** Historical C1 traces required for R0 were unavailable. No R0 results are claimed.
 3. **R1 is sample-and-hold replay.** Each epoch-level prediction is repeated across ten 100-ms windows. It is not continuous or online EEG decoding.
 4. **Arm S is exploratory.** Sensitivity findings do not establish optimal controller settings.
@@ -295,6 +293,25 @@ Do not assume that running an individual script reproduces the complete study. A
 
 ## 10. Reproducibility and evidence scope
 
+### Quickstart: verify the headline statistics
+
+```bash
+# 1. Download and unzip the derived-data record (doi:10.5281/zenodo.24761201), then:
+unzip 01_P6_SCIENTIFIC_EVIDENCE_v1.1.zip -d evidence
+pip install numpy pandas scipy statsmodels
+python p6/c2_episode/audit/audit_recompute.py evidence/results       # H-E4, R1 table, H-R1 GEE, pooled floor
+python p6/c2_episode/audit/pairing_reconstruction.py evidence        # rebuilds all R1 episode pairs from the epoch manifest
+python p6/c2_episode/audit/p3_floor_sensitivity.py evidence/results out_p3.csv
+python p6/c2_episode/audit/ba_cluster_bootstrap.py evidence/results out_ba.csv
+```
+
+### Verification status
+
+- Smoke-profile preflight re-executed from this repository in a fresh environment built from `requirements-wp5-sim.txt` and MyoSim commit `67ee74e3230b068b5db760efa15da3669e315eb3`: all controller gates passed (oracle ceiling, timing, calibrated-chance floor, truth table, determinism, X0, emulator-interior checks).
+- Continuous-integration checks (`.github/workflows/ci.yml`) compile all Python files and run lightweight tests that need no EEG data.
+- The full preflight, the decoder run on raw EEGMMIDB recordings and the full campaign have **not** been re-executed independently.
+
+
 This repository is a source-and-protocol release. It provides code, configuration, protocol documentation, selected environment records, and audit utilities.
 
 It does **not** provide:
@@ -325,14 +342,19 @@ In particular:
 
 ## 12. Citation
 
-If you use the dataset, please cite the PhysioNet EEGMMIDB dataset:
+If you use the data, please cite the PhysioNet EEGMMIDB dataset and the BCI2000 system paper:
 
+> Schalk, G. (2009). *EEG Motor Movement/Imagery Dataset* (version 1.0.0). PhysioNet. https://doi.org/10.13026/C28G6P
+>
 > Schalk, G., McFarland, D. J., Hinterberger, T., Birbaumer, N., & Wolpaw, J. R. (2004). BCI2000: A General-Purpose Brain-Computer Interface (BCI) System. *IEEE Transactions on Biomedical Engineering*, 51(6), 1034–1043.
-> Dataset: https://doi.org/10.13026/C28G6P
 
-For MyoSim, cite the exact software release and commit used in your analysis.
+For MyoSim, cite the exact software release and commit used in your analysis (v0.1.5, commit `67ee74e3230b068b5db760efa15da3669e315eb3`).
 
-For this P6 research software, cite the repository and its associated manuscript. A versioned archival DOI should be added here once the public archival deposit is completed.
+For this research software and its derived data, cite:
+
+- Software: Adlbi, Q. *P6 — EEGMMIDB Decoder Accuracy, Confidence Gating, and Simulated Control Utility* (Zenodo). https://doi.org/10.5281/zenodo.24759805 (v1.0.0; all versions: https://doi.org/10.5281/zenodo.24759804)
+- Derived data: Adlbi, Q. *P6 EEGMMIDB Derived Data and Reproducibility Package* (Zenodo). https://doi.org/10.5281/zenodo.24761201
+- The associated manuscript, once published (see `CITATION.cff`).
 
 ## 13. Contact
 

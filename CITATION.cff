@@ -1,10 +1,29 @@
 cff-version: 1.2.0
-message: "If you use this research software, please cite the associated P6 archival release and manuscript when available."
+message: "If you use this software, please cite it as below, and cite the companion data record and the manuscript when available."
 title: "P6 — EEGMMIDB Decoder Accuracy, Confidence Gating, and Simulated Control Utility"
 type: software
+version: "v1.0.0"
+date-released: "2026-12-02"
+doi: "10.5281/zenodo.24759805"
+repository-code: "https://github.com/Qussai-BME/P6-EEGMMIDB-Research"
+license: Apache-2.0
 authors:
   - family-names: Adlbi
     given-names: Qussai
     orcid: "https://orcid.org/0009-0000-7667-1992"
     affiliation: "Al-Andalus University for Medical Sciences, Syria"
-license: Apache-2.0
+references:
+  - type: dataset
+    title: "P6 EEGMMIDB Derived Data and Reproducibility Package"
+    doi: "10.5281/zenodo.24761201"
+    authors:
+      - family-names: Adlbi
+        given-names: Qussai
+    year: 2026
+  - type: dataset
+    title: "EEG Motor Movement/Imagery Dataset (version 1.0.0)"
+    doi: "10.13026/C28G6P"
+    authors:
+      - family-names: Schalk
+        given-names: Gerwin
+    year: 2009
