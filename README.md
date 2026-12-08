@@ -6,6 +6,8 @@
 
 **Derived data and provenance:** [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24761201.svg)](https://doi.org/10.5281/zenodo.24761201)
 
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/qussai-bme/p6-eegmmidb-research?utm_source=readme&utm_medium=badge)
+
 
 **Manuscript:** *Decoder Accuracy Alone Does Not Determine Control Utility: A Full-Cohort EEG Replay and Emulator Study of Confidence Gating in a Simulated Pick-and-Place Controller*
 
@@ -40,7 +42,6 @@ Programme membership does not imply shared datasets, merged implementations, ide
 
 For the programme-wide research structure, study registry, and documentation, visit the [official HMI repository](https://github.com/Qussai-BME/Human-Motor-Intelligence-Programme-).
 
-[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/qussai-bme/p6-eegmmidb-research?utm_source=readme&utm_medium=badge)
 
 ## 1. Overview
 
