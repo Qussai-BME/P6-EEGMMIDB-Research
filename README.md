@@ -8,6 +8,7 @@
 
 [![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/qussai-bme/p6-eegmmidb-research?utm_source=readme&utm_medium=badge)
 
+[![Architecture diagram of qussai-bme/p6-eegmmidb-research](https://gitdiagram.com/qussai-bme/p6-eegmmidb-research/diagram.png)](https://gitdiagram.com/qussai-bme/p6-eegmmidb-research?utm_source=readme&utm_medium=picture)
 
 **Manuscript:** *Decoder Accuracy Alone Does Not Determine Control Utility: A Full-Cohort EEG Replay and Emulator Study of Confidence Gating in a Simulated Pick-and-Place Controller*
 
