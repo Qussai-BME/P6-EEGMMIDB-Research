@@ -40,6 +40,8 @@ Programme membership does not imply shared datasets, merged implementations, ide
 
 For the programme-wide research structure, study registry, and documentation, visit the [official HMI repository](https://github.com/Qussai-BME/Human-Motor-Intelligence-Programme-).
 
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/qussai-bme/p6-eegmmidb-research?utm_source=readme&utm_medium=badge)
+
 ## 1. Overview
 
 P6 investigates whether EEG decoder classification accuracy alone is sufficient to predict downstream control utility, or whether confidence calibration, temporal persistence, and controller-level gating materially affect task outcomes.
